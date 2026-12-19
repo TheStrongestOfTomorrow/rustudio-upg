@@ -18,12 +18,18 @@ use rustudio_account::assistant::{
 
 pub const LOWER_INFERENCE_REFERRAL_URL: &str = "https://lowerinference.com/r/gse3zysh";
 pub const LOWER_INFERENCE_BASE_URL: &str = "https://api.lowerinference.com/v1";
+pub const KILO_BASE_URL: &str = "https://ai-gateway.kilo.ai/api/v1";
+pub const KILO_DEFAULT_FREE_MODEL: &str = "kilo-auto/free";
+pub const KILO_API_KEY_URL: &str = "https://kilo.ai/gateway";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AssistantProvider {
     #[default]
     Roblox,
+    #[serde(rename = "kilo_free")]
+    KiloFree,
+    Kilo,
     Anthropic,
     OpenAI,
     Gemini,
@@ -31,8 +37,10 @@ pub enum AssistantProvider {
 }
 
 impl AssistantProvider {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Roblox,
+        Self::KiloFree,
+        Self::Kilo,
         Self::Anthropic,
         Self::OpenAI,
         Self::Gemini,
@@ -42,6 +50,8 @@ impl AssistantProvider {
     pub fn label(self) -> &'static str {
         match self {
             Self::Roblox => "Roblox",
+            Self::KiloFree => "Kilo Free",
+            Self::Kilo => "Kilo",
             Self::Anthropic => "Anthropic",
             Self::OpenAI => "OpenAI",
             Self::Gemini => "Gemini",
@@ -52,6 +62,8 @@ impl AssistantProvider {
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Roblox => "Roblox Assistant",
+            Self::KiloFree => "Kilo (Free, no login)",
+            Self::Kilo => "Kilo (API key)",
             Self::Anthropic => "Anthropic",
             Self::OpenAI => "OpenAI / Compatible",
             Self::Gemini => "Google Gemini",
@@ -61,7 +73,8 @@ impl AssistantProvider {
 
     pub fn env_var(self) -> Option<&'static str> {
         match self {
-            Self::Roblox | Self::Custom => None,
+            Self::Roblox | Self::KiloFree | Self::Custom => None,
+            Self::Kilo => Some("KILO_API_KEY"),
             Self::Anthropic => Some("ANTHROPIC_API_KEY"),
             Self::OpenAI => Some("OPENAI_API_KEY"),
             Self::Gemini => Some("GEMINI_API_KEY"),
@@ -77,6 +90,8 @@ impl AssistantProvider {
 /// user-added OpenAI-compatible provider by its stable ID).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ProviderKey {
+    KiloFree,
+    Kilo,
     Anthropic,
     OpenAI,
     Gemini,
@@ -86,6 +101,8 @@ pub enum ProviderKey {
 impl ProviderKey {
     pub fn provider_kind(&self) -> AssistantProvider {
         match self {
+            Self::KiloFree => AssistantProvider::KiloFree,
+            Self::Kilo => AssistantProvider::Kilo,
             Self::Anthropic => AssistantProvider::Anthropic,
             Self::OpenAI => AssistantProvider::OpenAI,
             Self::Gemini => AssistantProvider::Gemini,
@@ -290,7 +307,10 @@ pub fn known_context_window(provider: AssistantProvider, model: &str) -> u64 {
                 1_048_576
             }
         }
-        AssistantProvider::OpenAI | AssistantProvider::Custom => {
+        AssistantProvider::KiloFree
+        | AssistantProvider::Kilo
+        | AssistantProvider::OpenAI
+        | AssistantProvider::Custom => {
             if m.contains("gpt-4.1") {
                 1_047_576
             } else if m.contains("gpt-5") {
@@ -307,6 +327,8 @@ pub fn known_context_window(provider: AssistantProvider, model: &str) -> u64 {
                 200_000
             } else if m.contains("gemini") {
                 1_048_576
+            } else if m == KILO_DEFAULT_FREE_MODEL {
+                256_000
             } else if m.contains("deepseek") {
                 128_000
             } else if m.contains("gpt-4o") || m.contains("gpt-4-turbo") {
@@ -326,6 +348,11 @@ pub fn known_context_window(provider: AssistantProvider, model: &str) -> u64 {
 #[serde(default)]
 pub struct ByokConfig {
     pub provider: AssistantProvider,
+    pub kilo_free_model: String,
+    pub kilo_free_api_mode: OpenAiApiMode,
+    pub kilo_api_key: String,
+    pub kilo_model: String,
+    pub kilo_api_mode: OpenAiApiMode,
     pub anthropic_api_key: String,
     pub anthropic_model: String,
     pub openai_api_key: String,
@@ -343,6 +370,11 @@ impl Default for ByokConfig {
     fn default() -> Self {
         Self {
             provider: AssistantProvider::Roblox,
+            kilo_free_model: KILO_DEFAULT_FREE_MODEL.into(),
+            kilo_free_api_mode: OpenAiApiMode::ChatCompletions,
+            kilo_api_key: String::new(),
+            kilo_model: String::new(),
+            kilo_api_mode: OpenAiApiMode::ChatCompletions,
             anthropic_api_key: String::new(),
             anthropic_model: String::new(),
             openai_api_key: String::new(),
@@ -362,6 +394,8 @@ impl ByokConfig {
     pub fn active_provider_key(&self) -> Option<ProviderKey> {
         match self.provider {
             AssistantProvider::Roblox => None,
+            AssistantProvider::KiloFree => Some(ProviderKey::KiloFree),
+            AssistantProvider::Kilo => Some(ProviderKey::Kilo),
             AssistantProvider::Anthropic => Some(ProviderKey::Anthropic),
             AssistantProvider::OpenAI => Some(ProviderKey::OpenAI),
             AssistantProvider::Gemini => Some(ProviderKey::Gemini),
@@ -384,6 +418,8 @@ impl ByokConfig {
 
     pub fn all_byok_keys(&self) -> Vec<ProviderKey> {
         let mut keys = vec![
+            ProviderKey::KiloFree,
+            ProviderKey::Kilo,
             ProviderKey::Anthropic,
             ProviderKey::OpenAI,
             ProviderKey::Gemini,
@@ -477,7 +513,7 @@ impl ByokConfig {
             if let Some(next_key) = self
                 .all_byok_keys()
                 .into_iter()
-                .find(|k| self.has_credentials_for_key(k))
+                .find(|k| *k != ProviderKey::KiloFree && self.has_credentials_for_key(k))
             {
                 self.select_provider_key(Some(&next_key), None);
             } else {
@@ -490,6 +526,18 @@ impl ByokConfig {
         match key {
             None => {
                 self.provider = AssistantProvider::Roblox;
+            }
+            Some(ProviderKey::KiloFree) => {
+                self.provider = AssistantProvider::KiloFree;
+                if let Some(m) = model {
+                    self.kilo_free_model = m;
+                }
+            }
+            Some(ProviderKey::Kilo) => {
+                self.provider = AssistantProvider::Kilo;
+                if let Some(m) = model {
+                    self.kilo_model = m;
+                }
             }
             Some(ProviderKey::Anthropic) => {
                 self.provider = AssistantProvider::Anthropic;
@@ -530,6 +578,8 @@ impl ByokConfig {
 
     pub fn provider_label(&self, key: &ProviderKey) -> String {
         match key {
+            ProviderKey::KiloFree => AssistantProvider::KiloFree.label().to_string(),
+            ProviderKey::Kilo => AssistantProvider::Kilo.label().to_string(),
             ProviderKey::Anthropic => AssistantProvider::Anthropic.label().to_string(),
             ProviderKey::OpenAI => AssistantProvider::OpenAI.label().to_string(),
             ProviderKey::Gemini => AssistantProvider::Gemini.label().to_string(),
@@ -540,9 +590,28 @@ impl ByokConfig {
         }
     }
 
+    pub fn api_mode_for_key(&self, key: &ProviderKey) -> Option<OpenAiApiMode> {
+        match key {
+            ProviderKey::KiloFree => Some(self.kilo_free_api_mode),
+            ProviderKey::Kilo => Some(self.kilo_api_mode),
+            ProviderKey::OpenAI => Some(self.openai_api_mode),
+            ProviderKey::Custom(id) => self.custom_provider(id).map(|p| p.api_mode),
+            ProviderKey::Anthropic | ProviderKey::Gemini => None,
+        }
+    }
+
     pub fn active_model(&self) -> &str {
         match self.provider {
             AssistantProvider::Roblox => "auto",
+            AssistantProvider::KiloFree => {
+                let m = self.kilo_free_model.trim();
+                if m.is_empty() {
+                    KILO_DEFAULT_FREE_MODEL
+                } else {
+                    m
+                }
+            }
+            AssistantProvider::Kilo => self.kilo_model.trim(),
             AssistantProvider::Anthropic => self.anthropic_model.trim(),
             AssistantProvider::OpenAI => self.openai_model.trim(),
             AssistantProvider::Gemini => self.gemini_model.trim(),
@@ -556,6 +625,15 @@ impl ByokConfig {
 
     pub fn model_for_key(&self, key: &ProviderKey) -> &str {
         match key {
+            ProviderKey::KiloFree => {
+                let m = self.kilo_free_model.trim();
+                if m.is_empty() {
+                    KILO_DEFAULT_FREE_MODEL
+                } else {
+                    m
+                }
+            }
+            ProviderKey::Kilo => self.kilo_model.trim(),
             ProviderKey::Anthropic => self.anthropic_model.trim(),
             ProviderKey::OpenAI => self.openai_model.trim(),
             ProviderKey::Gemini => self.gemini_model.trim(),
@@ -568,6 +646,8 @@ impl ByokConfig {
 
     pub fn set_model_for_key(&mut self, key: &ProviderKey, model: String) {
         match key {
+            ProviderKey::KiloFree => self.kilo_free_model = model,
+            ProviderKey::Kilo => self.kilo_model = model,
             ProviderKey::Anthropic => self.anthropic_model = model,
             ProviderKey::OpenAI => self.openai_model = model,
             ProviderKey::Gemini => self.gemini_model = model,
@@ -579,10 +659,12 @@ impl ByokConfig {
         }
     }
 
-    /// Whether `key` has a configured API key (or local OpenAI-compatible URL).
+    /// Whether `key` has a configured API key, allows anonymous access (`KiloFree`),
+    /// or uses a local OpenAI-compatible URL.
     pub fn has_credentials_for_key(&self, key: &ProviderKey) -> bool {
         match key {
-            ProviderKey::Anthropic | ProviderKey::Gemini => {
+            ProviderKey::KiloFree => true,
+            ProviderKey::Kilo | ProviderKey::Anthropic | ProviderKey::Gemini => {
                 self.effective_api_key_for_key(key).is_some()
             }
             ProviderKey::OpenAI => {
@@ -600,9 +682,14 @@ impl ByokConfig {
 
     /// Stable fingerprint of a provider's credentials + endpoint, used to detect key edits.
     pub fn credential_fingerprint_for_key(&self, key: &ProviderKey) -> String {
+        if *key == ProviderKey::KiloFree {
+            return "kilo_free".to_string();
+        }
         let api_key = self.effective_api_key_for_key(key).unwrap_or_default();
         let tail: String = api_key.chars().rev().take(8).collect();
         match key {
+            ProviderKey::KiloFree => unreachable!(),
+            ProviderKey::Kilo => format!("kilo|{}|{tail}", api_key.len()),
             ProviderKey::OpenAI => {
                 format!(
                     "{}|{}|{}",
@@ -625,8 +712,11 @@ impl ByokConfig {
     }
 
     /// Returns the effective API key for `key` (saved config, or env var fallback on native).
+    /// Always returns `None` for anonymous `KiloFree`.
     pub fn effective_api_key_for_key(&self, key: &ProviderKey) -> Option<String> {
         let saved = match key {
+            ProviderKey::KiloFree => return None,
+            ProviderKey::Kilo => self.kilo_api_key.trim(),
             ProviderKey::Anthropic => self.anthropic_api_key.trim(),
             ProviderKey::OpenAI => self.openai_api_key.trim(),
             ProviderKey::Gemini => self.gemini_api_key.trim(),
@@ -668,6 +758,9 @@ impl ByokConfig {
     pub fn short_pill_label(&self) -> String {
         match self.provider {
             AssistantProvider::Roblox => "Roblox".into(),
+            AssistantProvider::KiloFree if self.active_model() == KILO_DEFAULT_FREE_MODEL => {
+                "Kilo Free".into()
+            }
             _ => {
                 let m = self.active_model();
                 if m.is_empty() {
@@ -811,8 +904,13 @@ fn prepare_request(
                 provider_label,
             })
         }
-        ProviderKey::OpenAI | ProviderKey::Custom(_) => {
+        ProviderKey::KiloFree
+        | ProviderKey::Kilo
+        | ProviderKey::OpenAI
+        | ProviderKey::Custom(_) => {
             let (raw_base, api_mode) = match &key {
+                ProviderKey::KiloFree => (KILO_BASE_URL, cfg.kilo_free_api_mode),
+                ProviderKey::Kilo => (KILO_BASE_URL, cfg.kilo_api_mode),
                 ProviderKey::OpenAI => (cfg.openai_base_url.as_str(), cfg.openai_api_mode),
                 ProviderKey::Custom(id) => {
                     let p = cfg
@@ -824,6 +922,12 @@ fn prepare_request(
             };
             let base = normalize_openai_base_url(raw_base);
             let api_key = cfg.effective_api_key_for_key(&key);
+            if matches!(key, ProviderKey::Kilo) && api_key.is_none() {
+                return Err(
+                    "Missing Kilo API key. Open Assistant settings to add it, or switch to Kilo Free."
+                        .into(),
+                );
+            }
             let (body, protocol) = match api_mode {
                 OpenAiApiMode::ChatCompletions => (
                     build_openai_body(&model, system, messages, tools, effort),
@@ -2565,6 +2669,14 @@ fn prepare_models_request(
                 false,
             ))
         }
+        ProviderKey::KiloFree => Ok((format!("{KILO_BASE_URL}/models"), Vec::new(), false)),
+        ProviderKey::Kilo => {
+            let mut headers = Vec::new();
+            if let Some(k) = cfg.effective_api_key_for_key(key) {
+                headers.push(("Authorization".into(), format!("Bearer {k}")));
+            }
+            Ok((format!("{KILO_BASE_URL}/models"), headers, false))
+        }
         ProviderKey::OpenAI => {
             let base = normalize_openai_base_url(&cfg.openai_base_url);
             let is_official_openai = base.to_ascii_lowercase().contains("api.openai.com");
@@ -2600,6 +2712,28 @@ fn prepare_models_request(
             ))
         }
     }
+}
+
+fn is_zero_price(v: Option<&J>) -> bool {
+    match v {
+        Some(J::Number(n)) => n.as_f64() == Some(0.0),
+        Some(J::String(s)) => s.trim().parse::<f64>().ok() == Some(0.0),
+        _ => false,
+    }
+}
+
+fn is_free_kilo_model(item: &J, id: &str) -> bool {
+    if let Some(is_free) = item.get("isFree").and_then(|v| v.as_bool()) {
+        return is_free;
+    }
+    if id == KILO_DEFAULT_FREE_MODEL || id.ends_with(":free") {
+        return true;
+    }
+    if let Some(pricing) = item.get("pricing") {
+        return is_zero_price(pricing.get("prompt"))
+            && is_zero_price(pricing.get("completion"));
+    }
+    false
 }
 
 pub fn parse_models_response(
@@ -2641,12 +2775,17 @@ pub fn parse_models_response(
             }
             Ok(out)
         }
-        AssistantProvider::OpenAI | AssistantProvider::Custom => {
+        AssistantProvider::KiloFree
+        | AssistantProvider::Kilo
+        | AssistantProvider::OpenAI
+        | AssistantProvider::Custom => {
             let arr = v
                 .get("data")
                 .and_then(|d| d.as_array())
-                .ok_or("Missing 'data' in OpenAI models response")?;
-            let mut rows: Vec<(i64, ModelOption)> = Vec::new();
+                .ok_or_else(|| format!("Missing 'data' in {} models response", provider.label()))?;
+            let is_kilo = matches!(provider, AssistantProvider::KiloFree | AssistantProvider::Kilo);
+            let is_kilo_free = provider == AssistantProvider::KiloFree;
+            let mut rows: Vec<(bool, i64, i64, ModelOption)> = Vec::new();
             for item in arr {
                 let Some(id) = item.get("id").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) else {
                     continue;
@@ -2654,7 +2793,18 @@ pub fn parse_models_response(
                 if is_official_openai && is_non_chat_openai_model(id) {
                     continue;
                 }
+                if is_kilo_free && !is_free_kilo_model(item, id) {
+                    continue;
+                }
                 let created = item.get("created").and_then(|n| n.as_i64()).unwrap_or(0);
+                let preferred = if is_kilo {
+                    item.get("preferredIndex")
+                        .and_then(|n| n.as_i64())
+                        .unwrap_or(i64::MAX)
+                } else {
+                    i64::MAX
+                };
+                let pin_auto_free = is_kilo_free && id == KILO_DEFAULT_FREE_MODEL;
                 let display_name = item
                     .get("name")
                     .and_then(|s| s.as_str())
@@ -2669,6 +2819,8 @@ pub fn parse_models_response(
                     .and_then(|n| n.as_u64())
                     .filter(|&n| n > 0);
                 rows.push((
+                    !pin_auto_free,
+                    preferred,
                     created,
                     ModelOption {
                         id: id.to_string(),
@@ -2677,9 +2829,14 @@ pub fn parse_models_response(
                     },
                 ));
             }
-            // Newest models first, then alphabetical by ID.
-            rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
-            Ok(rows.into_iter().map(|(_, m)| m).collect())
+            // Pin `kilo-auto/free` for Kilo Free, honor Kilo's preferredIndex, then newest first + ID.
+            rows.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| b.2.cmp(&a.2))
+                    .then_with(|| a.3.id.cmp(&b.3.id))
+            });
+            Ok(rows.into_iter().map(|(_, _, _, m)| m).collect())
         }
         AssistantProvider::Gemini => {
             let arr = v
@@ -3101,7 +3258,178 @@ mod tests {
         let cfg: ByokConfig = serde_json::from_str(legacy).unwrap();
         assert_eq!(cfg.provider, AssistantProvider::OpenAI);
         assert_eq!(cfg.openai_api_mode, OpenAiApiMode::ChatCompletions);
+        assert_eq!(cfg.kilo_free_model, KILO_DEFAULT_FREE_MODEL);
+        assert_eq!(cfg.kilo_free_api_mode, OpenAiApiMode::ChatCompletions);
+        assert!(cfg.kilo_api_key.is_empty());
+        assert_eq!(cfg.kilo_api_mode, OpenAiApiMode::ChatCompletions);
         assert_eq!(cfg.reasoning_effort, ReasoningEffort::Auto);
         assert!(cfg.custom_providers.is_empty());
+
+        let free_cfg: ByokConfig = serde_json::from_str(r#"{"provider":"kilo_free"}"#).unwrap();
+        assert_eq!(free_cfg.provider, AssistantProvider::KiloFree);
+        let key_cfg: ByokConfig = serde_json::from_str(r#"{"provider":"kilo"}"#).unwrap();
+        assert_eq!(key_cfg.provider, AssistantProvider::Kilo);
+    }
+
+    #[test]
+    fn kilo_free_sends_no_auth_and_kilo_key_uses_bearer() {
+        let msgs = vec![ApiMessage {
+            role: "user".into(),
+            content: vec![ContentBlock::Text { text: "hi".into() }],
+        }];
+
+        let mut cfg = ByokConfig::default();
+        // Set a keyed Kilo token too; Kilo Free must still stay anonymous.
+        cfg.kilo_api_key = "kilo_pat_secret".into();
+        cfg.kilo_model = "deepseek/deepseek-v4.1-flash-1214".into();
+        cfg.select_provider_key(Some(&ProviderKey::KiloFree), None);
+
+        assert!(cfg.has_credentials_for_key(&ProviderKey::KiloFree));
+        assert!(cfg.effective_api_key_for_key(&ProviderKey::KiloFree).is_none());
+        assert!(cfg.is_byok_ready());
+        assert_eq!(cfg.active_model(), KILO_DEFAULT_FREE_MODEL);
+        assert_eq!(cfg.short_pill_label(), "Kilo Free");
+        assert_ne!(
+            cfg.credential_fingerprint_for_key(&ProviderKey::KiloFree),
+            cfg.credential_fingerprint_for_key(&ProviderKey::Kilo)
+        );
+
+        let free_prep = prepare_request(&cfg, "sys", &msgs, &[]).unwrap();
+        assert_eq!(free_prep.url, "https://ai-gateway.kilo.ai/api/v1/chat/completions");
+        assert_eq!(free_prep.protocol, SseProtocol::OpenAiChat);
+        assert_eq!(free_prep.provider_label, "Kilo Free");
+        assert!(
+            !free_prep
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+        );
+
+        let (free_models_url, free_models_headers, _) =
+            prepare_models_request(&cfg, &ProviderKey::KiloFree).unwrap();
+        assert_eq!(free_models_url, "https://ai-gateway.kilo.ai/api/v1/models");
+        assert!(free_models_headers.is_empty());
+
+        // Switch to Responses mode on Kilo Free.
+        cfg.kilo_free_api_mode = OpenAiApiMode::Responses;
+        let free_resp = prepare_request(&cfg, "sys", &msgs, &[]).unwrap();
+        assert_eq!(free_resp.url, "https://ai-gateway.kilo.ai/api/v1/responses");
+        assert_eq!(free_resp.protocol, SseProtocol::OpenAiResponses);
+
+        // Keyed Kilo sends Bearer auth and supports Responses mode.
+        cfg.select_provider_key(Some(&ProviderKey::Kilo), None);
+        cfg.kilo_api_mode = OpenAiApiMode::Responses;
+        let key_prep = prepare_request(&cfg, "sys", &msgs, &[]).unwrap();
+        assert_eq!(key_prep.url, "https://ai-gateway.kilo.ai/api/v1/responses");
+        assert_eq!(key_prep.protocol, SseProtocol::OpenAiResponses);
+        assert_eq!(key_prep.provider_label, "Kilo");
+        assert!(
+            key_prep
+                .headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("authorization")
+                    && v == "Bearer kilo_pat_secret")
+        );
+
+        let (key_models_url, key_models_headers, _) =
+            prepare_models_request(&cfg, &ProviderKey::Kilo).unwrap();
+        assert_eq!(key_models_url, "https://ai-gateway.kilo.ai/api/v1/models");
+        assert!(
+            key_models_headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("authorization")
+                    && v == "Bearer kilo_pat_secret")
+        );
+
+        // Empty keyed Kilo fails cleanly with an actionable error.
+        cfg.kilo_api_key.clear();
+        let has_env = match std::env::var("KILO_API_KEY") {
+            Ok(v) => !v.trim().is_empty(),
+            Err(_) => false,
+        };
+        if !has_env {
+            assert!(prepare_request(&cfg, "sys", &msgs, &[]).is_err());
+        }
+    }
+
+    #[test]
+    fn parse_models_response_filters_and_orders_kilo_models() {
+        let body = r#"{
+            "data": [
+                {
+                    "id": "kilo-auto/efficient",
+                    "name": "Auto Efficient",
+                    "created": 0,
+                    "preferredIndex": 0,
+                    "isFree": false,
+                    "pricing": {"prompt": "-1", "completion": "-1"}
+                },
+                {
+                    "id": "deepseek/deepseek-v4.1-flash-1214",
+                    "name": "DeepSeek V4.1 Flash",
+                    "created": 1765000000,
+                    "preferredIndex": 3,
+                    "isFree": false,
+                    "pricing": {"prompt": "0.00000025", "completion": "0.000001"}
+                },
+                {
+                    "id": "upstage/solar-mini-4-5-free",
+                    "name": "Upstage: Solar Mini 4.5 (free)",
+                    "created": 1756238927,
+                    "context_length": 524288,
+                    "preferredIndex": 2,
+                    "isFree": true,
+                    "pricing": {"prompt": "0", "completion": "0"}
+                },
+                {
+                    "id": "vendor/zero-priced",
+                    "name": "Zero Priced",
+                    "created": 1750000000,
+                    "pricing": {"prompt": "0", "completion": "0"}
+                },
+                {
+                    "id": "vendor/suffix:free",
+                    "name": "Suffix Free",
+                    "created": 1740000000
+                },
+                {
+                    "id": "kilo-auto/free",
+                    "name": "Auto Free",
+                    "created": 0,
+                    "context_length": 256000,
+                    "preferredIndex": 1,
+                    "isFree": true,
+                    "pricing": {"prompt": "0", "completion": "0"}
+                }
+            ]
+        }"#;
+
+        let free_models = parse_models_response(AssistantProvider::KiloFree, body, false).unwrap();
+        let free_ids: Vec<&str> = free_models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            free_ids,
+            vec![
+                "kilo-auto/free",
+                "upstage/solar-mini-4-5-free",
+                "vendor/zero-priced",
+                "vendor/suffix:free",
+            ]
+        );
+        assert_eq!(free_models[0].context_window, Some(256_000));
+        assert_eq!(free_models[1].context_window, Some(524_288));
+
+        let all_models = parse_models_response(AssistantProvider::Kilo, body, false).unwrap();
+        let all_ids: Vec<&str> = all_models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            all_ids,
+            vec![
+                "kilo-auto/efficient",
+                "kilo-auto/free",
+                "upstage/solar-mini-4-5-free",
+                "deepseek/deepseek-v4.1-flash-1214",
+                "vendor/zero-priced",
+                "vendor/suffix:free",
+            ]
+        );
     }
 }
