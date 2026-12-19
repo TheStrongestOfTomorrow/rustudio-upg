@@ -17,7 +17,8 @@ use crate::mcp::tree;
 
 use super::{
     ActiveToolKind, AssistantProvider, ConnState, ContextSnapshot, OpenAiApiMode, ProviderKey,
-    ReasoningEffort, ToolCallRecord, ToolCallStatus, LOWER_INFERENCE_REFERRAL_URL,
+    ReasoningEffort, ToolCallRecord, ToolCallStatus, KILO_API_KEY_URL, KILO_DEFAULT_FREE_MODEL,
+    LOWER_INFERENCE_REFERRAL_URL,
 };
 
 const OK_GREEN: Color32 = Color32::from_rgb(78, 201, 120);
@@ -810,7 +811,10 @@ impl Editor {
                 .byok
                 .all_byok_keys()
                 .into_iter()
-                .find(|k| self.assistant.byok.has_credentials_for_key(k))
+                .find(|k| {
+                    *k != ProviderKey::KiloFree
+                        && self.assistant.byok.has_credentials_for_key(k)
+                })
             {
                 self.assistant.byok.select_provider_key(Some(&first_key), None);
                 self.assistant.byok.save();
@@ -825,13 +829,23 @@ impl Editor {
                     ui.label(RichText::new("AI Assistant").size(15.0).strong().color(text_bright()));
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new("Sign in to Roblox to use Studio Assistant, or bring your own API key (Anthropic, OpenAI, Gemini) with full MCP access.")
+                        RichText::new("Sign in to Roblox to use Studio Assistant, start free with Kilo (no login or key), or bring your own API key with full MCP access.")
                             .size(12.0)
                             .color(text_muted()),
                     );
                     ui.add_space(14.0);
                     if pill_button(ui, "Sign in to Roblox", theme::accent(), theme::text_on(theme::accent())).clicked() {
                         self.game.account.open = true;
+                    }
+                    ui.add_space(8.0);
+                    if pill_button(ui, "Use Kilo Free (no key)", pill_bg(), text_bright()).clicked() {
+                        self.assistant
+                            .byok
+                            .select_provider_key(Some(&ProviderKey::KiloFree), None);
+                        self.assistant.byok.save();
+                        self.assistant
+                            .refresh_provider_models(&ProviderKey::KiloFree, false);
+                        self.assistant.last_error = None;
                     }
                     ui.add_space(8.0);
                     if pill_button(ui, "Use your own API key", pill_bg(), text_bright()).clicked() {
@@ -1743,12 +1757,146 @@ impl Editor {
                             ui.add_space(10.0);
                         }
 
+                        // Kilo Free (anonymous, no login / no API key required)
+                        {
+                            let kf_key = ProviderKey::KiloFree;
+                            let kf_active =
+                                self.assistant.byok.provider == AssistantProvider::KiloFree;
+                            let kf_loading = self.assistant.models_loading.contains(&kf_key);
+                            let kf_model_cnt = self.assistant.models.get(&kf_key).map(|v| v.len());
+                            let kf_err_msg = self.assistant.models_error.get(&kf_key).cloned();
+
+                            Frame::new()
+                                .fill(composer_bg())
+                                .corner_radius(CornerRadius::same(8))
+                                .stroke(Stroke::new(
+                                    1.0,
+                                    if kf_active {
+                                        OK_GREEN
+                                    } else {
+                                        border_subtle()
+                                    },
+                                ))
+                                .inner_margin(Margin::same(10))
+                                .show(ui, |ui| {
+                                    let inner_w = ui.available_width().max(120.0);
+                                    ui.set_width(inner_w);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(
+                                                AssistantProvider::KiloFree.display_name(),
+                                            )
+                                            .size(12.5)
+                                            .strong()
+                                            .color(text_bright()),
+                                        );
+                                        ui.label(
+                                            RichText::new("No key").size(10.5).color(OK_GREEN),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                if kf_active {
+                                                    ui.label(
+                                                        RichText::new("Active")
+                                                            .size(10.5)
+                                                            .strong()
+                                                            .color(OK_GREEN),
+                                                    );
+                                                } else if pill_button(
+                                                    ui,
+                                                    "Use",
+                                                    pill_bg(),
+                                                    text_bright(),
+                                                )
+                                                .clicked()
+                                                {
+                                                    switched_key = Some(ProviderKey::KiloFree);
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(
+                                            "Free models on ai-gateway.kilo.ai anonymously (rate-limited per IP; free providers may log prompts).",
+                                        )
+                                        .size(10.5)
+                                        .color(text_muted()),
+                                    );
+                                    ui.add_space(6.0);
+                                    if render_api_mode_selector(
+                                        ui,
+                                        &mut self.assistant.byok.kilo_free_api_mode,
+                                    ) {
+                                        changed = true;
+                                    }
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Model ID (default: {KILO_DEFAULT_FREE_MODEL})"
+                                        ))
+                                        .size(10.5)
+                                        .color(text_muted()),
+                                    );
+                                    ui.add_space(2.0);
+                                    let kf_model_resp = ui.add_sized(
+                                        Vec2::new(inner_w, 24.0),
+                                        egui::TextEdit::singleline(
+                                            &mut self.assistant.byok.kilo_free_model,
+                                        )
+                                        .hint_text(KILO_DEFAULT_FREE_MODEL),
+                                    );
+                                    let kf_model_edited = assistant_text_edit_long_press_menu(
+                                        ui,
+                                        &kf_model_resp,
+                                        &mut self.assistant.byok.kilo_free_model,
+                                        true,
+                                        false,
+                                    );
+                                    if kf_model_resp.changed() || kf_model_edited {
+                                        changed = true;
+                                    }
+                                    if kf_loading {
+                                        ui.add_space(5.0);
+                                        ui.horizontal(|ui| {
+                                            ui.spinner();
+                                            ui.label(
+                                                RichText::new("Fetching free models…")
+                                                    .size(11.0)
+                                                    .color(text_muted()),
+                                            );
+                                        });
+                                    } else if let Some(err) = kf_err_msg {
+                                        ui.add_space(5.0);
+                                        ui.label(
+                                            RichText::new(truncate_label(&err, 120))
+                                                .size(11.0)
+                                                .color(theme::error()),
+                                        );
+                                    } else if let Some(cnt) = kf_model_cnt {
+                                        ui.add_space(5.0);
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{cnt} free model{} available in chat picker",
+                                                if cnt == 1 { "" } else { "s" }
+                                            ))
+                                            .size(11.0)
+                                            .color(OK_GREEN),
+                                        );
+                                    }
+                                });
+                            ui.add_space(8.0);
+                        }
+
                         for prov in [
+                            AssistantProvider::Kilo,
                             AssistantProvider::Anthropic,
                             AssistantProvider::OpenAI,
                             AssistantProvider::Gemini,
                         ] {
                             let key = match prov {
+                                AssistantProvider::Kilo => ProviderKey::Kilo,
                                 AssistantProvider::Anthropic => ProviderKey::Anthropic,
                                 AssistantProvider::OpenAI => ProviderKey::OpenAI,
                                 AssistantProvider::Gemini => ProviderKey::Gemini,
@@ -1826,11 +1974,35 @@ impl Editor {
                                                     .color(text_muted()),
                                                 );
                                             }
+                                            if prov == AssistantProvider::Kilo {
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        if pill_button(
+                                                            ui,
+                                                            "Get key",
+                                                            pill_bg(),
+                                                            text_muted(),
+                                                        )
+                                                        .on_hover_text(KILO_API_KEY_URL)
+                                                        .clicked()
+                                                        {
+                                                            open_external_url(
+                                                                ui.ctx(),
+                                                                KILO_API_KEY_URL,
+                                                            );
+                                                        }
+                                                    },
+                                                );
+                                            }
                                         }
                                     });
                                     ui.add_space(5.0);
 
                                     let key_ref = match prov {
+                                        AssistantProvider::Kilo => {
+                                            &mut self.assistant.byok.kilo_api_key
+                                        }
                                         AssistantProvider::Anthropic => {
                                             &mut self.assistant.byok.anthropic_api_key
                                         }
@@ -1843,6 +2015,7 @@ impl Editor {
                                         _ => unreachable!(),
                                     };
                                     let hint = match prov {
+                                        AssistantProvider::Kilo => "kilo_pat_…",
                                         AssistantProvider::Anthropic => "sk-ant-…",
                                         AssistantProvider::OpenAI if is_li_openai => "li_live_…",
                                         AssistantProvider::OpenAI => "sk-…",
@@ -1864,6 +2037,48 @@ impl Editor {
                                             && self.game.account.active_id().is_none()
                                         {
                                             switched_key = Some(key.clone());
+                                        }
+                                    }
+
+                                    if prov == AssistantProvider::Kilo {
+                                        ui.add_space(5.0);
+                                        ui.label(
+                                            RichText::new(
+                                                "Unlocks all Kilo Gateway models and per-account rate limits (ai-gateway.kilo.ai/api/v1).",
+                                            )
+                                            .size(10.5)
+                                            .color(text_muted()),
+                                        );
+                                        ui.add_space(6.0);
+                                        if render_api_mode_selector(
+                                            ui,
+                                            &mut self.assistant.byok.kilo_api_mode,
+                                        ) {
+                                            changed = true;
+                                        }
+                                        ui.add_space(6.0);
+                                        ui.label(
+                                            RichText::new("Model ID (auto-filled or manual)")
+                                                .size(10.5)
+                                                .color(text_muted()),
+                                        );
+                                        ui.add_space(2.0);
+                                        let kilo_model_resp = ui.add_sized(
+                                            Vec2::new(inner_w, 24.0),
+                                            egui::TextEdit::singleline(
+                                                &mut self.assistant.byok.kilo_model,
+                                            )
+                                            .hint_text("e.g. kilo-auto/efficient"),
+                                        );
+                                        let kilo_model_edited = assistant_text_edit_long_press_menu(
+                                            ui,
+                                            &kilo_model_resp,
+                                            &mut self.assistant.byok.kilo_model,
+                                            true,
+                                            false,
+                                        );
+                                        if kilo_model_resp.changed() || kilo_model_edited {
+                                            changed = true;
                                         }
                                     }
 
@@ -2278,6 +2493,7 @@ impl Editor {
         }
         if let Some(k) = switched_key {
             self.assistant.byok.select_provider_key(Some(&k), None);
+            self.assistant.byok.save();
         }
         if changed {
             self.assistant.mark_byok_keys_changed();
@@ -2293,17 +2509,9 @@ impl Editor {
             let model = self.assistant.byok.active_model();
             let key_opt = self.assistant.byok.active_provider_key();
             if self.assistant.byok.is_byok_ready() {
-                let is_responses = match key_opt.as_ref() {
-                    Some(ProviderKey::OpenAI) => {
-                        self.assistant.byok.openai_api_mode == OpenAiApiMode::Responses
-                    }
-                    Some(ProviderKey::Custom(id)) => self
-                        .assistant
-                        .byok
-                        .custom_provider(id)
-                        .is_some_and(|p| p.api_mode == OpenAiApiMode::Responses),
-                    _ => false,
-                };
+                let is_responses = key_opt.as_ref().is_some_and(|k| {
+                    self.assistant.byok.api_mode_for_key(k) == Some(OpenAiApiMode::Responses)
+                });
                 if is_responses {
                     Some(format!("{prov} (Responses) · {model}"))
                 } else {
@@ -2810,7 +3018,7 @@ impl Editor {
                                             ui.separator();
                                             ui.label(
                                                 RichText::new(
-                                                    "Applies to Anthropic, OpenAI & Gemini models (Roblox uses Auto).",
+                                                    "Applies to Kilo, Anthropic, OpenAI & Gemini models (Roblox uses Auto).",
                                                 )
                                                 .size(10.5)
                                                 .color(text_faint()),
@@ -2895,7 +3103,7 @@ impl Editor {
                                 );
                                 ti::paint(ui.painter(), pcr, "chevron-down", text_muted());
                                 if presp.clicked() {
-                                    self.assistant.refresh_all_configured_models(false);
+                                    self.assistant.refresh_models_for_picker();
                                 }
 
                                 let mut pick_selection: Option<(Option<ProviderKey>, String)> = None;
@@ -2969,30 +3177,20 @@ impl Editor {
                                                     }
                                                 }
 
-                                                let mut any_byok = false;
+                                                let mut any_keyed_byok = false;
                                                 for key in &all_keys {
                                                     if !self.assistant.byok.has_credentials_for_key(key)
                                                     {
                                                         continue;
                                                     }
-                                                    any_byok = true;
+                                                    if *key != ProviderKey::KiloFree {
+                                                        any_keyed_byok = true;
+                                                    }
                                                     let prov_name =
                                                         self.assistant.byok.provider_label(key);
-                                                    let is_responses = match key {
-                                                        ProviderKey::OpenAI => {
-                                                            self.assistant.byok.openai_api_mode
-                                                                == OpenAiApiMode::Responses
-                                                        }
-                                                        ProviderKey::Custom(id) => self
-                                                            .assistant
-                                                            .byok
-                                                            .custom_provider(id)
-                                                            .is_some_and(|p| {
-                                                                p.api_mode
-                                                                    == OpenAiApiMode::Responses
-                                                            }),
-                                                        _ => false,
-                                                    };
+                                                    let is_responses =
+                                                        self.assistant.byok.api_mode_for_key(key)
+                                                            == Some(OpenAiApiMode::Responses);
                                                     let section_hdr = if is_responses {
                                                         format!(
                                                             "{} · RESPONSES",
@@ -3022,15 +3220,23 @@ impl Editor {
                                                         && (filter_lc.is_empty()
                                                             || manual_model
                                                                 .to_ascii_lowercase()
+                                                                .contains(&filter_lc)
+                                                            || prov_name
+                                                                .to_ascii_lowercase()
                                                                 .contains(&filter_lc))
                                                     {
                                                         let sel = cur_key.as_ref() == Some(key)
                                                             && cur_model == manual_model;
+                                                        let sub = if *key == ProviderKey::KiloFree {
+                                                            "free · no key"
+                                                        } else {
+                                                            "configured"
+                                                        };
                                                         if model_picker_row(
                                                             ui,
                                                             ROW_W,
                                                             manual_model,
-                                                            Some("configured"),
+                                                            Some(sub),
                                                             sel,
                                                         ) {
                                                             pick_selection = Some((
@@ -3114,11 +3320,11 @@ impl Editor {
                                                     }
                                                 }
 
-                                                if !any_byok {
+                                                if !any_keyed_byok {
                                                     ui.add_space(6.0);
                                                     ui.label(
                                                         RichText::new(
-                                                            "Add an Anthropic, OpenAI, Gemini, or custom OpenAI-compatible provider to list all models with full MCP access.",
+                                                            "Add a Kilo, Anthropic, OpenAI, Gemini, or custom OpenAI-compatible key to unlock additional models with full MCP access.",
                                                         )
                                                         .size(11.0)
                                                         .color(text_faint()),

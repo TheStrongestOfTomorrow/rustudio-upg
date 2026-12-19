@@ -37,7 +37,8 @@ use crate::mcp::Op;
 
 pub use byok::{
     AssistantProvider, ByokConfig, CustomOpenAiProvider, ModelOption, OpenAiApiMode, ProviderKey,
-    ReasoningEffort, LOWER_INFERENCE_BASE_URL, LOWER_INFERENCE_REFERRAL_URL,
+    ReasoningEffort, KILO_API_KEY_URL, KILO_BASE_URL, KILO_DEFAULT_FREE_MODEL,
+    LOWER_INFERENCE_BASE_URL, LOWER_INFERENCE_REFERRAL_URL,
 };
 
 #[cfg(target_os = "ios")]
@@ -782,8 +783,22 @@ impl Assistant {
         self.models_error.retain(|k, _| valid.contains(k));
         self.models_fingerprint.retain(|k, _| valid.contains(k));
         for key in keys {
+            // Avoid unsolicited Kilo catalog downloads until the user opens Kilo Free,
+            // Settings, the model picker, or hits Refresh.
+            if !force
+                && key == ProviderKey::KiloFree
+                && self.byok.provider != AssistantProvider::KiloFree
+                && !self.settings_open
+            {
+                continue;
+            }
             self.refresh_provider_models(&key, force);
         }
+    }
+
+    pub fn refresh_models_for_picker(&mut self) {
+        self.refresh_all_configured_models(false);
+        self.refresh_provider_models(&ProviderKey::KiloFree, false);
     }
 
     pub fn refresh_provider_models(&mut self, key: &ProviderKey, force: bool) {
@@ -1537,7 +1552,7 @@ impl Editor {
             true
         } else if self.game.account.active_id().is_none() {
             self.assistant.last_error = Some(
-                "Sign in to your Roblox account (or configure your own API key in the model menu) to use AI Assistant."
+                "Sign in to your Roblox account (or pick Kilo Free / add an API key in the model menu) to use AI Assistant."
                     .into(),
             );
             false
